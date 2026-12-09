@@ -1,0 +1,62 @@
+name: Maintain permanent Quest XP download
+on:
+  release:
+    types: [published, released]
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/permanent-download.yml'
+permissions:
+  contents: write
+concurrency:
+  group: questxp-permanent-download
+  cancel-in-progress: false
+jobs:
+  alias:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_REPO: ${{ github.repository }}
+    steps:
+      - name: Verify latest official APK and maintain permanent asset
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          gh api "repos/$RELEASE_REPO/releases/latest" > work/release.json
+          TAG="$(jq -er '.tag_name' work/release.json)"
+          gh release download "$TAG" --repo "$RELEASE_REPO" --pattern latest.json --dir work
+          APK="$(python3 - <<'PY'
+          import json,re,os
+          from urllib.parse import urlparse
+          m=json.load(open('work/latest.json'))
+          r=json.load(open('work/release.json'))
+          assert m['packageName']=='br.com.madhousegeek.questxp.v12'
+          assert isinstance(m['versionCode'],int) and m['versionCode']>0
+          assert re.fullmatch(r'[0-9a-fA-F]{64}',m['sha256'])
+          url=urlparse(m['apkUrl'])
+          prefix='/'+os.environ['RELEASE_REPO']+'/releases/download/'+r['tag_name']+'/'
+          assert url.scheme=='https' and url.netloc=='github.com' and url.path.startswith(prefix) and not url.query and not url.fragment
+          name=url.path[len(prefix):]
+          assert re.fullmatch(r'Quest-XP-[0-9.]+-release\.apk',name)
+          assert any(a['name']==name for a in r['assets'])
+          print(name)
+          PY
+          )"
+          gh release download "$TAG" --repo "$RELEASE_REPO" --pattern "$APK" --dir work
+          printf '%s  %s\n' "$(jq -er '.sha256' work/latest.json)" "work/$APK" | sha256sum -c -
+          if jq -e '.assets[] | select(.name=="Quest-XP-Android.apk")' work/release.json >/dev/null; then
+            gh release download "$TAG" --repo "$RELEASE_REPO" --pattern Quest-XP-Android.apk --dir work
+            cmp "work/$APK" work/Quest-XP-Android.apk
+          else
+            cp "work/$APK" work/Quest-XP-Android.apk
+            gh release upload "$TAG" work/Quest-XP-Android.apk --repo "$RELEASE_REPO"
+          fi
+          mkdir work/check
+          gh release download "$TAG" --repo "$RELEASE_REPO" --pattern Quest-XP-Android.apk --dir work/check
+          cmp "work/$APK" work/check/Quest-XP-Android.apk
+          test "$(gh api "repos/$RELEASE_REPO/releases/latest" --jq '.tag_name')" = "$TAG"
+          echo "Verified permanent APK for $TAG"
+          echo "https://github.com/$RELEASE_REPO/releases/latest/download/Quest-XP-Android.apk"
